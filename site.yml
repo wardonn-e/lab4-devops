@@ -1,0 +1,146 @@
+---
+- name: Deploy Lab4 service
+  hosts: lab4
+  become: true
+
+  vars:
+    service_name: lab4-service
+    service_dir: /opt/lab4-service
+    html_dir: /opt/lab4-service/html
+    service_port: 8000
+    student_lastname: "Казаев"
+    vm_name: "Wardonne"
+    vm_ip: "192.168.0.202"
+
+  tasks:
+    - name: Install required packages
+      apt:
+        name:
+          - git
+          - curl
+          - python3
+          - python3-venv
+          - ansible
+        state: present
+        update_cache: true
+
+    - name: Create service directory
+      file:
+        path: "{{ service_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create html directory
+      file:
+        path: "{{ html_dir }}"
+        state: directory
+        owner: www-data
+        group: www-data
+        mode: "0755"
+
+    - name: Deploy index.html
+      copy:
+        dest: "{{ html_dir }}/index.html"
+        owner: www-data
+        group: www-data
+        mode: "0644"
+        content: |
+          <!doctype html>
+          <html lang="ru">
+          <head>
+            <meta charset="utf-8">
+            <title>Lab4 Service</title>
+          </head>
+          <body>
+            <h1>Лабораторная работа №4</h1>
+            <p>Фамилия студента: {{ student_lastname }}</p>
+            <p>VM name: {{ vm_name }}</p>
+            <p>IP: {{ vm_ip }}</p>
+          </body>
+          </html>
+
+    - name: Deploy service.sh
+      copy:
+        dest: "{{ service_dir }}/service.sh"
+        owner: root
+        group: root
+        mode: "0755"
+        content: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+
+          cd /opt/lab4-service/html
+          exec python3 -m http.server 8000 --bind 0.0.0.0
+
+    - name: Deploy systemd unit
+      copy:
+        dest: /etc/systemd/system/lab4-service.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Lab4 Python HTTP Service
+          After=network.target
+
+          [Service]
+          Type=simple
+          User=www-data
+          Group=www-data
+          WorkingDirectory=/opt/lab4-service/html
+          ExecStart=/opt/lab4-service/service.sh
+          Restart=always
+          RestartSec=5
+
+          [Install]
+          WantedBy=multi-user.target
+      notify:
+        - Reload systemd
+
+    - name: Deploy healthcheck script
+      copy:
+        dest: /usr/local/bin/lab4-healthcheck.sh
+        owner: root
+        group: root
+        mode: "0755"
+        content: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+
+          URL="http://127.0.0.1:8000/"
+          CODE="$(curl -s -o /dev/null -w "%{http_code}" "$URL")"
+
+          if [[ "$CODE" == "200" ]]; then
+            echo "OK: service is available, HTTP $CODE"
+            exit 0
+          else
+            echo "FAIL: service is unavailable, HTTP $CODE"
+            exit 1
+          fi
+
+    - name: Flush handlers before starting service
+      meta: flush_handlers
+
+    - name: Enable and start lab4 service
+      systemd:
+        name: "{{ service_name }}"
+        enabled: true
+        state: started
+
+    - name: Check service with uri module
+      uri:
+        url: "http://127.0.0.1:{{ service_port }}/"
+        status_code: 200
+        return_content: true
+      register: healthcheck_result
+
+    - name: Show healthcheck result
+      debug:
+        msg: "HTTP status: {{ healthcheck_result.status }}"
+
+  handlers:
+    - name: Reload systemd
+      systemd:
+        daemon_reload: true
